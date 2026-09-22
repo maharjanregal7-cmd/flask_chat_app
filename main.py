@@ -16,11 +16,11 @@ logger = logging.getLogger(__name__)
 
 class config:
     SECRET_KEY = os.environ.get("SECRET_KEY") or os.urandom(24)
-    DEBUG = os.environ.get("FLASK_DEBUG", "FALSE".lower() in ("true", "t", "1"))
+    DEBUG = os.environ.get("FLASK_DEBUG", "").lower() in ("true", "t", "1")
     CORS_ORIGIN = os.environ.get("CORS_ORIGINS", "*")
 
     # group chats
-    CHAT_ROOMS = ["student", "teacher", "administration", "council"]
+    CHAT_ROOMS = ["general", "student", "teacher", "administration", "council"]
 
 
 app = Flask(__name__)
@@ -52,7 +52,7 @@ def generate_guest_username() -> str:
 def home():
     if "username" not in session:
         session["username"] = generate_guest_username()
-        logger.info(f"newe user session made: {session['username']}")
+        logger.info(f"new user session made: {session['username']}")
 
     return render_template(
         "index.html", username=session["username"], rooms=app.config["CHAT_ROOMS"]
@@ -113,7 +113,7 @@ def on_join(data: dict):
             return
 
         join_room(room)
-        active_users["request.sid"]["room"] = room
+        active_users[request.sid]["room"] = room
 
         emit(
             "status",
@@ -137,7 +137,7 @@ def on_leave(data: dict):
 
         leave_room(room)
         if request.sid in active_users:
-            active_users["request.sid"].pop("room", None)
+            active_users[request.sid].pop("room", None)
 
         emit(
             "status",
@@ -146,6 +146,7 @@ def on_leave(data: dict):
                 "type": "leave",
                 "timestamp": datetime.now().isoformat(),
             },
+            room=room,
         )
 
         logger.info(f"user {username} has left the room")
@@ -153,8 +154,8 @@ def on_leave(data: dict):
         logger.error(f"room error,{str(e)}")
 
 
-@socketIO.event
-def handle_messages(data: dict):
+@socketIO.on("message")
+def handle_message(data: dict):
     try:
         username = session["username"]
         room = data.get("room", "general")
@@ -171,37 +172,52 @@ def handle_messages(data: dict):
             if not target_user:
                 return
 
-            for sid, user_data in active_users():
+            for sid, user_data in active_users.items():
                 if user_data["username"] == target_user:
-                    emit(
-                        "private_message",
-                        {
-                            "msg": message,
-                            "from": username,
-                            "to": target_user,
-                            "timestamp": timestamp,
-                        },
-                        room=sid,
-                    )
+                    payload = {
+                        "msg": message,
+                        "from": username,
+                        "to": target_user,
+                        "timestamp": timestamp,
+                    }
+                    emit("private_message", payload, room=sid)
+                    emit("private_message", payload, room=request.sid)
                     return
-                else:
-                    if room not in app.config("CHAT_ROOMS"):
-                        return
 
-                    emit(
-                        "message",
-                        {
-                            "msg": message,
-                            "username": username,
-                            "room": room,
-                            "timestamp": timestamp,
-                        },
-                        room=room,
-                    )
+            emit(
+                "status",
+                {
+                    "msg": f"{target_user} is not online",
+                    "type": "error",
+                    "timestamp": timestamp,
+                },
+                room=request.sid,
+            )
+            return
+
+        if room not in app.config["CHAT_ROOMS"]:
+            logger.warning("room is not available")
+            return
+
+        emit(
+            "message",
+            {
+                "msg": message,
+                "username": username,
+                "room": room,
+                "timestamp": timestamp,
+            },
+            room=room,
+        )
 
     except Exception as e:
-        logger.error(str(e))
+        logger.error(f"message error: {str(e)}")
 
 
 if __name__ == "__main__":
-    app.run(debug=True)
+    socketIO.run(
+        app,
+        host=os.environ.get("HOST", "0.0.0.0"),
+        port=int(os.environ.get("PORT", 5000)),
+        debug=app.config.get("DEBUG", False),
+    )
